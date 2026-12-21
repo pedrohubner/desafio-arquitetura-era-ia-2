@@ -453,7 +453,7 @@ def run_suite(only: str | None = None) -> dict:
     }
 
 
-def write_report(report: dict, out: str | None) -> Path:
+def write_report(report: dict, out: str | None = None) -> Path:
     REPORTS.mkdir(parents=True, exist_ok=True)
     path = Path(out) if out else REPORTS / f"{datetime.now().strftime('%Y%m%d-%H%M%S')}.json"
     text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"

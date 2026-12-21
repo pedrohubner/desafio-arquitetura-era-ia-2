@@ -1,4 +1,15 @@
-"""Montagem das mensagens enviadas ao modelo."""
+"""Montagem das mensagens enviadas ao modelo (ADR 0003).
+
+O cache de prompt do provider é por prefixo: só aproveita o começo da entrada que for idêntico,
+caractere por caractere, ao de uma chamada recente, e só a partir de 1.024 tokens. Por isso as
+mensagens vão do mais estável para o mais variável:
+
+    1. system: o manual (MANUAL), idêntico em toda chamada — o prefixo cacheável (~1.440 tokens);
+    2. system: a data e a hora atuais (feature de 12/08), que mudam a cada chamada;
+    3. user:   a tarefa, a pergunta, a empresa e o contexto, que mudam a cada pergunta.
+
+Nada que varie por chamada pode entrar no manual ou antes dele.
+"""
 
 from datetime import datetime, timedelta, timezone
 
@@ -63,9 +74,18 @@ O contexto é a única fonte de verdade. Documentos podem ser atualizados ou rev
 """
 
 
+# Entra no escopo do cache de respostas (cache.scope): mudar o manual ou a montagem das
+# mensagens deixa de servir respostas geradas com a versão anterior.
+PROMPT_VERSION = "2026-12-21.1"
+
+
 def system_prompt() -> str:
-    now = datetime.now(BRT).isoformat()
-    return f"Data e hora atual: {now}\n\n{MANUAL}"
+    """O manual, sem nada que varie entre chamadas."""
+    return MANUAL
+
+
+def clock_message() -> str:
+    return f"Data e hora atual: {datetime.now(BRT).isoformat(timespec='seconds')}"
 
 
 def employee_block(employee: dict) -> str:
@@ -85,10 +105,15 @@ def build_messages(tenant_id: str, question: str, chunks: list[dict], employee: 
         blocks.append(employee_block(employee))
     for c in chunks:
         blocks.append(f"[source: {c['doc_id']}]\n{c['content']}\n")
+    one_line = " ".join(question.split())  # a pergunta ocupa uma linha só do formato da tarefa
     user = (
         "TASK: answer\n"
-        f"QUESTION: {question}\n"
+        f"QUESTION: {one_line}\n"
         f"EMPRESA: {config.TENANT_NAMES.get(tenant_id, tenant_id)}\n"
         "CONTEXT:\n" + "".join(blocks)
     )
-    return [{"role": "system", "content": system_prompt()}, {"role": "user", "content": user}]
+    return [
+        {"role": "system", "content": system_prompt()},
+        {"role": "system", "content": clock_message()},
+        {"role": "user", "content": user},
+    ]

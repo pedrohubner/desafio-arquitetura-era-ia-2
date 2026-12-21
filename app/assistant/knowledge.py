@@ -4,7 +4,7 @@ import hashlib
 import logging
 from pathlib import Path
 
-from . import config, db, llm
+from . import config, content_policy, db, llm
 
 log = logging.getLogger("assistant.knowledge")
 
@@ -75,22 +75,46 @@ def list_documents(tenant_id: str) -> list[dict]:
     return [{"doc_id": r[0], "title": r[1], "updated_at": r[2].isoformat()} for r in rows]
 
 
+def generation(tenant_id: str) -> int:
+    """Geração atual da base da empresa (0 antes da primeira indexação)."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT generation FROM knowledge_state WHERE tenant_id = %s", (tenant_id,)).fetchone()
+    return row[0] if row else 0
+
+
+def _advance_generation(conn, tenant_id: str) -> int:
+    return conn.execute(
+        "INSERT INTO knowledge_state (tenant_id, generation) VALUES (%s, 1) "
+        "ON CONFLICT (tenant_id) DO UPDATE SET generation = knowledge_state.generation + 1, updated_at = NOW() "
+        "RETURNING generation",
+        (tenant_id,),
+    ).fetchone()[0]
+
+
 def reindex(tenant_id: str) -> dict:
-    """Indexa os documentos novos ou alterados da empresa. Documentos sem mudança são pulados."""
+    """Leva o índice da empresa ao estado dos documentos atuais (ADR 0002). Idempotente.
+
+    - documento novo ou alterado: os trechos dele são trocados numa transação;
+    - documento sem mudança: pulado;
+    - documento que deixou de existir: os trechos dele são apagados (INC-03).
+    Se algo mudou, a geração da base avança depois de o índice estar consistente; como a geração
+    faz parte da chave do cache de respostas, tudo o que foi derivado da base anterior deixa de
+    ser servido, inclusive respostas a perguntas já feitas.
+    """
     with db.connect() as conn:
         documents = conn.execute("SELECT doc_id, title, content, content_hash FROM documents WHERE tenant_id = %s",
                                  (tenant_id,)).fetchall()
         indexed = {r[0]: r[1] for r in conn.execute(
             "SELECT DISTINCT doc_id, doc_hash FROM chunks WHERE tenant_id = %s", (tenant_id,)).fetchall()}
 
-    summary = {"indexed": [], "unchanged": []}
+    summary = {"indexed": [], "unchanged": [], "removed": []}
     for doc_id, title, content, doc_hash in documents:
         if indexed.get(doc_id) == doc_hash:
             summary["unchanged"].append(doc_id)
             continue
         pieces = chunk(title, content)
         vectors = llm.embed(pieces) if pieces else []
-        with db.connect() as conn:
+        with db.connect() as conn, conn.transaction():
             conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = %s", (tenant_id, doc_id))
             for ordinal, (text, vector) in enumerate(zip(pieces, vectors)):
                 conn.execute(
@@ -99,12 +123,28 @@ def reindex(tenant_id: str) -> dict:
                     (tenant_id, doc_id, doc_hash, ordinal, title, text, db.vector_literal(vector)),
                 )
         summary["indexed"].append(doc_id)
-    log.info("reindex tenant=%s indexed=%s unchanged=%s", tenant_id, summary["indexed"], summary["unchanged"])
+
+    current = {doc_id for doc_id, *_ in documents}
+    orphans = sorted(set(indexed) - current)
+    with db.connect() as conn, conn.transaction():
+        if orphans:
+            conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = ANY(%s)", (tenant_id, orphans))
+            summary["removed"] = orphans
+        if summary["indexed"] or summary["removed"]:
+            summary["generation"] = _advance_generation(conn, tenant_id)
+    if "generation" not in summary:
+        summary["generation"] = generation(tenant_id)
+    log.info("reindex tenant=%s indexed=%s removed=%s unchanged=%s generation=%s", tenant_id,
+             summary["indexed"], summary["removed"], summary["unchanged"], summary["generation"])
     return summary
 
 
 def seed() -> None:
-    """Carrega a base inicial de cada empresa quando o banco está vazio."""
+    """Carrega a base inicial de cada empresa quando o banco está vazio.
+
+    A base versionada passa pela mesma política de conteúdo da publicação (ADR 0004): tudo o que
+    entra no índice passou por ela, venha do painel ou do repositório.
+    """
     with db.connect() as conn:
         if conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] > 0:
             return
@@ -112,5 +152,10 @@ def seed() -> None:
     for tenant_dir in sorted(p for p in base.iterdir() if p.is_dir()):
         for path in sorted(tenant_dir.glob("*.md")):
             title, body = parse_markdown(path.read_text(encoding="utf-8"), path.stem)
+            violations = content_policy.check_document(title, body)
+            if violations:
+                log.warning("seed: documento %s/%s recusado pela política de conteúdo: %s",
+                            tenant_dir.name, path.stem, violations)
+                continue
             upsert_document(tenant_dir.name, path.stem, title, body)
         reindex(tenant_dir.name)
