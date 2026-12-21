@@ -28,13 +28,15 @@ def scope(tenant_id: str) -> str:
 
 
 def exact_key(scope_id: str, question: str) -> str:
-    return hashlib.sha256(f"{scope_id}\x1f{normalize(question)}".encode()).hexdigest()
+    # REVERSÃO DE PROPÓSITO (PR de demonstração do gate): a chave volta a ser só a pergunta,
+    # como na v1. A mesma pergunta de duas empresas cai na mesma linha do cache (INC-01).
+    return hashlib.sha256(normalize(question).encode()).hexdigest()
 
 
 def get_exact(tenant_id: str, scope_id: str, question: str) -> dict | None:
     with db.connect() as conn:
-        row = conn.execute("SELECT response FROM answer_cache WHERE cache_key = %s AND tenant_id = %s",
-                           (exact_key(scope_id, question), tenant_id)).fetchone()
+        row = conn.execute("SELECT response FROM answer_cache WHERE cache_key = %s",
+                           (exact_key(scope_id, question),)).fetchone()
     return row[0] if row else None
 
 
@@ -43,8 +45,8 @@ def get_semantic(tenant_id: str, scope_id: str, embedding: list[float]) -> tuple
     with db.connect() as conn:
         row = conn.execute(
             "SELECT response, 1 - (embedding <=> %s::vector) AS similarity FROM semantic_cache "
-            "WHERE tenant_id = %s AND scope = %s ORDER BY embedding <=> %s::vector LIMIT 1",
-            (vector, tenant_id, scope_id, vector),
+            "ORDER BY embedding <=> %s::vector LIMIT 1",
+            (vector, vector),
         ).fetchone()
     if row and row[1] >= config.SEMANTIC_CACHE_THRESHOLD:
         return row[0], float(row[1])
