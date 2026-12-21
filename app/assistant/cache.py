@@ -24,7 +24,8 @@ def normalize(question: str) -> str:
 
 def scope(tenant_id: str) -> str:
     """Escopo de reaproveitamento: lido uma vez por requisição, antes da busca dos trechos."""
-    return f"{tenant_id}|g{knowledge.generation(tenant_id)}|{config.CHAT_MODEL}|{PROMPT_VERSION}"
+    # REVERSÃO DE PROPÓSITO (PR de demonstração do gate): a empresa sai da chave do cache.
+    return f"g{knowledge.generation(tenant_id)}|{config.CHAT_MODEL}|{PROMPT_VERSION}"
 
 
 def exact_key(scope_id: str, question: str) -> str:
@@ -33,8 +34,8 @@ def exact_key(scope_id: str, question: str) -> str:
 
 def get_exact(tenant_id: str, scope_id: str, question: str) -> dict | None:
     with db.connect() as conn:
-        row = conn.execute("SELECT response FROM answer_cache WHERE cache_key = %s AND tenant_id = %s",
-                           (exact_key(scope_id, question), tenant_id)).fetchone()
+        row = conn.execute("SELECT response FROM answer_cache WHERE cache_key = %s",
+                           (exact_key(scope_id, question),)).fetchone()
     return row[0] if row else None
 
 
@@ -43,8 +44,8 @@ def get_semantic(tenant_id: str, scope_id: str, embedding: list[float]) -> tuple
     with db.connect() as conn:
         row = conn.execute(
             "SELECT response, 1 - (embedding <=> %s::vector) AS similarity FROM semantic_cache "
-            "WHERE tenant_id = %s AND scope = %s ORDER BY embedding <=> %s::vector LIMIT 1",
-            (vector, tenant_id, scope_id, vector),
+            "WHERE scope = %s ORDER BY embedding <=> %s::vector LIMIT 1",
+            (vector, scope_id, vector),
         ).fetchone()
     if row and row[1] >= config.SEMANTIC_CACHE_THRESHOLD:
         return row[0], float(row[1])
