@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException
 
-from . import cache, db, hr, knowledge, llm, retrieval, telemetry
+from . import cache, config, db, hr, knowledge, llm, retrieval, telemetry
 from .prompt import build_messages
 from .schemas import AskRequest, AskResponse, DocumentRequest
 
@@ -56,25 +56,36 @@ def ask(body: AskRequest,
     with telemetry.tracer.start_as_current_span("ask") as span:
         span.set_attribute("app.tenant_id", tenant_id)
         span.set_attribute("app.employee_id", x_employee_id or "")
-        span.set_attribute("app.question", question)
+        telemetry.capture(span, "app.question", question)
 
-        cached = cache.get_exact(question)
-        if cached is not None:
-            span.set_attribute("app.origin", "exact_cache")
-            return {**cached, "origin": "exact_cache"}
+        with telemetry.tracer.start_as_current_span("cache.lookup") as lookup:
+            cached = cache.get_exact(question)
+            if cached is not None:
+                lookup.set_attribute("app.cache.result", "exact_hit")
+                span.set_attribute("app.origin", "exact_cache")
+                return {**cached, "origin": "exact_cache"}
 
-        embedding = llm.embed([question])[0]
-        semantic = cache.get_semantic(embedding)
-        if semantic is not None:
-            response, similarity = semantic
-            span.set_attribute("app.origin", "semantic_cache")
-            span.set_attribute("app.semantic_similarity", similarity)
-            return {**response, "origin": "semantic_cache"}
+            embedding = llm.embed([question])[0]
+            semantic = cache.get_semantic(embedding)
+            if semantic is not None:
+                response, similarity = semantic
+                lookup.set_attribute("app.cache.result", "semantic_hit")
+                lookup.set_attribute("app.cache.similarity", similarity)
+                span.set_attribute("app.origin", "semantic_cache")
+                return {**response, "origin": "semantic_cache"}
+            lookup.set_attribute("app.cache.result", "miss")
 
         employee = None
         if x_employee_id and hr.is_personal(question):
-            employee = hr.get_employee(tenant_id, x_employee_id)
-        chunks = retrieval.search(tenant_id, embedding)
+            with telemetry.tracer.start_as_current_span("hr.get_employee"):
+                employee = hr.get_employee(tenant_id, x_employee_id)
+
+        with telemetry.tracer.start_as_current_span("retrieval.search") as search:
+            chunks = retrieval.search(tenant_id, embedding)
+            search.set_attribute("app.retrieval.top_k", config.RETRIEVAL_TOP_K)
+            search.set_attribute("app.retrieval.chunks", len(chunks))
+            search.set_attribute("app.retrieval.doc_ids", [c["doc_id"] for c in chunks])
+
         messages = build_messages(tenant_id, question, chunks, employee)
         text, usage = llm.chat(messages)
         answer, cited = parse_model_output(text)
@@ -84,13 +95,12 @@ def ask(body: AskRequest,
                    if doc_id in titles]
         response = {"answer": answer, "sources": sources}
 
-        cache.put_exact(question, response)
-        cache.put_semantic(question, embedding, response)
+        with telemetry.tracer.start_as_current_span("cache.store"):
+            cache.put_exact(question, response)
+            cache.put_semantic(question, embedding, response)
 
         span.set_attribute("app.origin", "model")
-        span.set_attribute("app.prompt", messages[1]["content"])
-        span.set_attribute("app.answer", answer)
-        span.set_attribute("app.total_tokens", usage.get("total_tokens", 0))
+        telemetry.capture(span, "app.answer", answer)
         return {**response, "origin": "model"}
 
 

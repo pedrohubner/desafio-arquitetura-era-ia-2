@@ -1,6 +1,14 @@
 import os
 
-APP_ENV = os.environ.get("APP_ENV", "production")
+# Ambiente: production ou development. Qualquer outro valor é tratado como production
+# (a opção mais restritiva), para que um erro de digitação nunca ligue a captura de conteúdo.
+APP_ENV = os.environ.get("APP_ENV", "production").strip().lower()
+if APP_ENV not in {"production", "development"}:
+    APP_ENV = "production"
+
+# Política de telemetria (ADR 0005), decidida só pelo ambiente: em development as mensagens
+# enviadas ao modelo, a pergunta e a resposta vão para o trace; em production, nenhum conteúdo.
+CAPTURE_CONTENT = APP_ENV == "development"
 
 PROVIDER_BASE_URL = os.environ.get("PROVIDER_BASE_URL", "http://provider-fake:8090/openai/v1")
 PROVIDER_API_KEY = os.environ.get("FAKE_OPENAI_KEY", "")
@@ -17,7 +25,7 @@ RETRIEVAL_TOP_K = int(os.environ.get("RETRIEVAL_TOP_K", "4"))
 CHUNK_MAX_CHARS = 1200
 
 OTEL_SERVICE_NAME = os.environ.get("OTEL_SERVICE_NAME", "vereda-assistant")
-OTEL_EXPORTER_OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://jaeger:4318")
+OTEL_EXPORTER_OTLP_ENDPOINT = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "http://otel-collector:4318")
 
 TENANT_NAMES = {
     "estrela": "Padaria Estrela",
