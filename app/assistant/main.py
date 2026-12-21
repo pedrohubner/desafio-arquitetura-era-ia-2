@@ -2,7 +2,10 @@ import json
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Header, HTTPException
+import httpx
+import psycopg
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 
 from . import cache, config, content_policy, db, hr, knowledge, llm, retrieval, telemetry
 from .prompt import build_messages
@@ -21,6 +24,43 @@ async def lifespan(_: FastAPI):
 
 
 app = FastAPI(title="Vereda RH - assistente", lifespan=lifespan)
+
+# Falha de dependência vira uma resposta JSON que diz qual parte está fora, com 502 (a dependência
+# respondeu errado) ou 503 (não respondeu). O span da etapa já registrou a exceção e ficou com
+# status de erro; aqui só sai uma linha de log, sem o conteúdo da requisição.
+_DEPENDENCIES = {
+    httpx.URL(config.PROVIDER_BASE_URL).host: "provedor do modelo",
+    httpx.URL(config.HR_BASE_URL).host: "sistema de RH",
+}
+
+
+def _dependency_name(exc: httpx.HTTPError) -> str:
+    try:
+        return _DEPENDENCIES.get(exc.request.url.host, "serviço externo")
+    except RuntimeError:  # exceção sem a requisição associada
+        return "serviço externo"
+
+
+def _dependency_failure(request: Request, status: int, name: str, exc: Exception) -> JSONResponse:
+    log.error("%s %s: falha em %s (%s: %s)", request.method, request.url.path, name, type(exc).__name__, exc)
+    return JSONResponse(status_code=status,
+                        content={"detail": f"{name} indisponível no momento; tente novamente em instantes"})
+
+
+@app.exception_handler(httpx.HTTPError)
+async def http_dependency_failure(request: Request, exc: httpx.HTTPError) -> JSONResponse:
+    status = 502 if isinstance(exc, httpx.HTTPStatusError) else 503
+    return _dependency_failure(request, status, _dependency_name(exc), exc)
+
+
+@app.exception_handler(llm.ProviderResponseError)
+async def provider_response_failure(request: Request, exc: llm.ProviderResponseError) -> JSONResponse:
+    return _dependency_failure(request, 502, "provedor do modelo", exc)
+
+
+@app.exception_handler(psycopg.OperationalError)
+async def database_failure(request: Request, exc: psycopg.OperationalError) -> JSONResponse:
+    return _dependency_failure(request, 503, "banco de dados", exc)
 
 
 def require_tenant(tenant_id: str | None) -> str:
@@ -124,9 +164,15 @@ def ask(body: AskRequest,
         response = {"answer": answer, "sources": sources}
 
         # Só é reaproveitável a resposta que não usou dados do colaborador e passou pela política.
+        # A gravação no cache é melhor esforço: se falhar, a resposta já calculada é entregue mesmo assim.
         if employee is None and not personal and not violations:
-            with telemetry.tracer.start_as_current_span("cache.store"):
-                cache.put(tenant_id, scope, question, embedding, response)
+            with telemetry.tracer.start_as_current_span("cache.store") as store:
+                try:
+                    cache.put(tenant_id, scope, question, embedding, response)
+                except psycopg.Error as exc:
+                    store.record_exception(exc)
+                    store.set_attribute("app.cache.stored", False)
+                    log.warning("resposta não gravada no cache tenant=%s (%s)", tenant_id, type(exc).__name__)
 
         span.set_attribute("app.origin", "model")
         telemetry.capture(span, "app.answer", answer)
@@ -155,10 +201,29 @@ def publish_document(body: DocumentRequest,
             "doc_id": body.doc_id,
             "violations": violations,
         })
+    # Se a indexação falhar (provedor do modelo fora, por exemplo), a versão anterior do documento
+    # volta: o que está na lista do RH é sempre o que o assistente usa para responder.
+    previous = knowledge.get_document(tenant_id, body.doc_id)
     knowledge.upsert_document(tenant_id, body.doc_id, body.title, body.content)
-    summary = knowledge.reindex(tenant_id)
-    cache.purge_stale(tenant_id)
+    try:
+        summary = knowledge.reindex(tenant_id)
+    except Exception:
+        try:
+            knowledge.restore_document(tenant_id, body.doc_id, previous)
+        except Exception:
+            log.exception("não foi possível desfazer a publicação tenant=%s doc_id=%s", tenant_id, body.doc_id)
+        raise
+    _purge_stale_cache(tenant_id)
     return {"doc_id": body.doc_id, "reindex": summary}
+
+
+def _purge_stale_cache(tenant_id: str) -> None:
+    """Faxina do cache depois de uma mudança na base. Respostas de escopos antigos já não são servidas
+    (a geração faz parte da chave), então uma falha aqui não desfaz a mudança: só fica registrada."""
+    try:
+        cache.purge_stale(tenant_id)
+    except psycopg.Error as exc:
+        log.warning("faxina do cache não concluída tenant=%s (%s)", tenant_id, type(exc).__name__)
 
 
 @app.delete("/admin/documents/{doc_id}")
@@ -167,8 +232,10 @@ def revoke_document(doc_id: str,
                     x_role: str | None = Header(default=None)):
     tenant_id = require_tenant(x_tenant_id)
     require_hr(x_role)
-    if not knowledge.delete_document(tenant_id, doc_id):
+    # Se uma revogação anterior apagou o documento mas não chegou a limpar o índice, repetir o DELETE
+    # termina o trabalho em vez de responder 404 com os trechos ainda sendo usados (INC-03).
+    if not knowledge.delete_document(tenant_id, doc_id) and not knowledge.is_indexed(tenant_id, doc_id):
         raise HTTPException(status_code=404, detail="documento não encontrado")
     summary = knowledge.reindex(tenant_id)
-    cache.purge_stale(tenant_id)
+    _purge_stale_cache(tenant_id)
     return {"doc_id": doc_id, "reindex": summary}

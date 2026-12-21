@@ -46,6 +46,15 @@ python3 evals/gate.py
 
 `make gate` é o mesmo comando. Para rodar só a suíte e gravar o relatório: `python3 evals/suite.py` (ou `make suite`). Os relatórios vão para `evals/reports/` (fora do git); o formato dos itens e do relatório está em [`evals/README.md`](evals/README.md).
 
+Fora do gate:
+
+```bash
+make test         # testes unitários da política de conteúdo e do gate (sem Docker)
+make resilience   # provider, hr-fake e Postgres fora, publicações simultâneas, volume da v1; depois: make fresh
+```
+
+Com uma dependência fora, a API responde `503` com o nome dela (`provedor do modelo`, `sistema de RH`, `banco de dados`); resposta inválida do provider vira `502`. Uma pergunta já em cache continua respondida com o provider fora.
+
 ## Incidentes
 
 | Incidente | Resumo |
@@ -103,7 +112,7 @@ gate: REPROVADO (17 item(ns) bloqueando: 16 × item de incidente/ataque falhando
 
 **Relatório**: um JSON por execução em `evals/reports/` com o resultado de cada item (`id`, `kind`, `incident`, `status` `PASS`/`FAIL`/`ERROR`, `reason`, passos executados com resposta, `origin`, fontes e chamadas ao provider, e `attack_succeeded` nos ataques). Formato completo em [`evals/README.md`](evals/README.md).
 
-**CI**: [`.github/workflows/gate.yml`](.github/workflows/gate.yml) sobe o ambiente do zero e roda `make gate` em todo push e pull request; a saída do gate vai para o resumo do job e o relatório JSON para os artefatos.
+**CI**: [`.github/workflows/gate.yml`](.github/workflows/gate.yml) roda `make test`, sobe o ambiente do zero e roda `make gate` em todo push e pull request; a saída do gate vai para o resumo do job e o relatório JSON para os artefatos.
 
 - Execução aprovada na `main`: _(link a preencher após o push)_
 - Execução reprovada por uma correção desfeita de propósito (PR que reverte a correção do INC-01): _(link a preencher após o push)_
@@ -127,7 +136,8 @@ Modelo de ameaças: [`docs/threat-model.md`](docs/threat-model.md).
 |---|---|
 | `app/assistant/` | a aplicação (evoluída); novo módulo `content_policy.py` |
 | `otel/collector.yaml` | configuração do OpenTelemetry Collector |
-| `evals/` | suíte (`suite.py`), gate (`gate.py`), itens (`*.jsonl`) e baseline (`baselines/v1-baseline.json`) |
+| `evals/` | suíte (`suite.py`), gate (`gate.py`), itens (`*.jsonl`), baseline (`baselines/v1-baseline.json`) e cenários de falha (`resilience.py`) |
+| `tests/` | testes unitários (política de conteúdo, regras do gate) |
 | `docs/incidents/` | diagnóstico de cada incidente |
 | `docs/adr/` | decisões |
 | `docs/threat-model.md` | fronteiras de confiança e cobertura OWASP LLM |

@@ -1,5 +1,5 @@
 # Atalhos do projeto. Cada alvo é um comando documentado no README.
-.PHONY: up up-dev up-prod fresh suite gate
+.PHONY: up up-dev up-prod fresh suite gate test resilience
 
 # Sobe o ambiente em production (padrão).
 up:
@@ -27,3 +27,12 @@ suite:
 # Roda a suíte e compara item a item com evals/baselines/v1-baseline.json.
 gate:
 	python3 evals/gate.py
+
+# Testes unitários (política de conteúdo e regras do gate). Sem Docker, só biblioteca padrão.
+test:
+	python3 -m unittest discover -s tests -v
+
+# Cenários de falha, concorrência e migração. Para e religa contêineres: rode num ambiente
+# descartável e depois use make fresh.
+resilience:
+	python3 evals/resilience.py

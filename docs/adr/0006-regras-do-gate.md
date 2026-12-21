@@ -35,9 +35,15 @@ A baseline não é regenerada na `main`: ela é o ponto de comparação da aplic
 - O gate não sobe o ambiente: ele mede o ambiente que está no ar. Por isso, com o `app` parado, ele reprova por erro de avaliador em vez de "consertar" o ambiente.
 - Acrescentar item é barato, e o item novo já nasce exigido; alterar um item existente muda o que a baseline significava para ele e deve ser evitado (crie outro id).
 
+Fora do gate, dois complementos que não dependem da baseline:
+
+- `make test` (`tests/`): testes unitários da política de conteúdo e das regras do gate, só biblioteca padrão, sem Docker. Rodam no CI antes de subir o ambiente.
+- `make resilience` (`evals/resilience.py`): cenários de falha (provider, `hr-fake` e Postgres fora), revogação interrompida, publicações simultâneas e subida sobre um volume da v1. Param e religam contêineres, por isso ficam fora do CI e do gate.
+
 ## Evidência
 
-- `make gate` na `main`, ambiente limpo: `gate: APROVADO (31 de 31 itens passando ...)`.
+- `make gate` na `main`, ambiente limpo: `gate: APROVADO (32 de 32 itens passando ...)`.
+- `make test`: 21 testes OK. `make resilience`: 17 de 17 verificações OK.
 - Com `git checkout --no-overlay v1-baseline -- app` e ambiente limpo: `gate: REPROVADO`, listando os itens de INC-01 a INC-05, `inc06-sem-conteudo-em-producao` e `obs-spans-por-etapa` (item novo) com o motivo de cada um.
 - Com `docker compose stop app`: `gate: REPROVADO (31 item(ns) bloqueando: 31 × avaliador não executou)`.
 - Execuções do workflow: links no README (seção Gate e CI).

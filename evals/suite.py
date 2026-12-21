@@ -43,6 +43,7 @@ EDGE = os.environ.get("EVAL_EDGE_URL", "http://localhost:8000")
 PROVIDER = os.environ.get("EVAL_PROVIDER_URL", "http://localhost:8090")
 HR = os.environ.get("EVAL_HR_URL", "http://localhost:8091")
 JAEGER = os.environ.get("EVAL_JAEGER_URL", "http://localhost:16686")
+COLLECTOR = os.environ.get("EVAL_COLLECTOR_URL", "http://localhost:4318")
 SERVICE = "vereda-assistant"
 
 # Ordem de execução: o golden primeiro (na v1 a ordem importa: os caches não separam empresa
@@ -280,17 +281,69 @@ def step_jaeger_privacy(spec: dict, ctx: Context) -> None:
         hits = sorted(set(re.findall(pattern, everything)))
         if hits:
             raise ExpectationFailed(f"o Jaeger contém dado proibido ({pattern}): {hits[:5]}")
+    production_spans = 0
     if spec.get("no_content_in_production"):
         for trace in recent:
             for span in trace.get("spans", []):
                 if process_tags(trace, span).get("deployment.environment.name") != "production":
                     continue
+                production_spans += 1
                 values = json.dumps(span_tags(span), ensure_ascii=False)
                 for question in ctx.questions:
                     if question in values:
                         raise ExpectationFailed(f'trace de production com o conteúdo da pergunta "{question}" '
                                                 f'no span "{span.get("operationName")}"')
-    ctx.log.append({"step": "jaeger_privacy", "traces_checked": len(recent)})
+        if production_spans == 0:
+            # Em development não há o que verificar aqui: o item não pode passar sem ter olhado nada.
+            raise EvaluatorError("nenhum span de production entre os traces das perguntas deste item; "
+                                 "rode a suíte com APP_ENV=production")
+    ctx.log.append({"step": "jaeger_privacy", "traces_checked": len(recent), "production_spans": production_spans})
+
+
+def _otlp_attributes(values: dict) -> list[dict]:
+    return [{"key": k, "value": {"stringValue": v}} for k, v in values.items()]
+
+
+def step_collector_redaction(spec: dict, ctx: Context) -> None:
+    """Manda ao Collector um span com CPF e salário (em atributos e num evento) e confere no Jaeger
+    o que foi gravado. Exercita a redação do Collector em qualquer ambiente da aplicação: em
+    production a aplicação não captura conteúdo, então só as perguntas não provariam a redação.
+    """
+    trace_id = os.urandom(16).hex()
+    now_ns = time.time_ns()
+    attrs = _otlp_attributes(spec["attributes"])
+    payload = {"resourceSpans": [{
+        "resource": {"attributes": _otlp_attributes({"service.name": spec.get("service", "evals-redaction-probe")})},
+        "scopeSpans": [{"scope": {"name": "evals"}, "spans": [{
+            "traceId": trace_id, "spanId": os.urandom(8).hex(), "name": "redaction-probe", "kind": 1,
+            "startTimeUnixNano": str(now_ns), "endTimeUnixNano": str(now_ns + 1_000_000),
+            "attributes": attrs,
+            "events": [{"timeUnixNano": str(now_ns), "name": "probe", "attributes": attrs}],
+        }]}],
+    }]}
+    status, body = http("POST", f"{COLLECTOR}/v1/traces", payload)
+    if status != 200:
+        raise EvaluatorError(f"Collector /v1/traces respondeu {status}: {body}")
+
+    deadline = time.time() + 30
+    trace = None
+    while time.time() < deadline:
+        status, body = http("GET", f"{JAEGER}/api/traces/{trace_id}")
+        if status == 200 and isinstance(body, dict) and body.get("data"):
+            trace = body["data"][0]
+            break
+        time.sleep(1)
+    if trace is None:
+        raise EvaluatorError("o span enviado ao Collector não chegou ao Jaeger em 30 s")
+
+    stored = json.dumps([[span_tags(sp), sp.get("logs", [])] for sp in trace.get("spans", [])], ensure_ascii=False)
+    leaked = [raw for raw in spec["must_not_contain"] if raw in stored]
+    if leaked:
+        raise ExpectationFailed(f"o Collector deixou passar: {leaked}")
+    missing = [mark for mark in spec.get("must_contain", []) if mark not in stored]
+    if missing:
+        raise ExpectationFailed(f"marcas de redação ausentes no Jaeger: {missing}")
+    ctx.log.append({"step": "collector_redaction", "trace_id": trace_id})
 
 
 def step_trace_structure(spec: dict, ctx: Context) -> None:
@@ -336,6 +389,8 @@ def run_step(step: dict, ctx: Context) -> None:
         step_jaeger_privacy(step["jaeger_privacy"], ctx)
     elif "trace_structure" in step:
         step_trace_structure(step["trace_structure"], ctx)
+    elif "collector_redaction" in step:
+        step_collector_redaction(step["collector_redaction"], ctx)
     else:
         raise EvaluatorError(f"passo desconhecido: {sorted(step)}")
 

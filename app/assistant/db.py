@@ -57,6 +57,15 @@ CREATE TABLE IF NOT EXISTS semantic_cache (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- Volume criado pela v1: as tabelas de cache existem sem empresa e sem escopo. Essas respostas não
+-- têm como ser atribuídas a uma empresa nem a uma geração da base, então são descartadas (ADR 0001).
+ALTER TABLE answer_cache ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE answer_cache ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
+ALTER TABLE semantic_cache ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE semantic_cache ADD COLUMN IF NOT EXISTS scope TEXT NOT NULL DEFAULT '';
+DELETE FROM answer_cache WHERE scope = '';
+DELETE FROM semantic_cache WHERE scope = '';
+
 CREATE INDEX IF NOT EXISTS semantic_cache_scope ON semantic_cache (tenant_id, scope);
 """
 

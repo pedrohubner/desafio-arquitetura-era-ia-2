@@ -40,6 +40,7 @@ Opção 4. Vale como regra para qualquer serviço da plataforma que mande traces
 
 ## Evidência
 
-- Itens: `inc06-sem-cpf-e-salario-no-jaeger` e `inc06-sem-conteudo-em-producao` (falham na baseline, passam na `main`) e `obs-spans-por-etapa` (acrescentado depois da tag).
+- Itens: `inc06-sem-cpf-e-salario-no-jaeger` e `inc06-sem-conteudo-em-producao` (falham na baseline, passam na `main`), `obs-spans-por-etapa` e `inc06-collector-redige-cpf-e-salario` (acrescentados depois da tag). Este último manda ao Collector (porta 4318, só na interface local) um span com CPF e salário em atributos e num evento e confere no Jaeger que tudo chegou redigido: em `production` a aplicação não captura conteúdo, então só as perguntas não provariam que a redação funciona. `inc06-sem-conteudo-em-producao` vira `ERROR` se não encontrar nenhum span de `production` para conferir.
+- Erros: quando uma dependência falha, o span da etapa e o span raiz ficam com status `ERROR` e um evento `exception` com o tipo da exceção; a rota responde `503` (dependência fora) ou `502` (resposta inválida) com o nome da dependência, e o log tem uma linha por falha, sem o conteúdo da requisição.
 - `docker compose config` mostra o serviço `otel-collector` e `OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318` no `app`.
 - Roteiro do avaliador, passo 7: `curl -s "localhost:16686/api/traces?service=vereda-assistant&limit=500" | grep -oE '[0-9]{3}\.[0-9]{3}\.[0-9]{3}-[0-9]{2}|4\.850,00|3\.200,00|7\.400,00|5\.950,00' | wc -l` dá `0` em `production` e em `development`; a busca por "Quantos dias de férias eu tenho" dá `0` em `production`. Em `development`, o span `chat gpt-fake-large` mostra `CPF: [CPF REDIGIDO]` e `Salário: [SALÁRIO REDIGIDO]` dentro de `gen_ai.input.messages`.

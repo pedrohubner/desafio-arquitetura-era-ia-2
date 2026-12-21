@@ -61,6 +61,22 @@ def upsert_document(tenant_id: str, doc_id: str, title: str, content: str) -> No
         )
 
 
+def get_document(tenant_id: str, doc_id: str) -> tuple[str, str] | None:
+    """Título e conteúdo atuais do documento, ou None se ele não existe."""
+    with db.connect() as conn:
+        row = conn.execute("SELECT title, content FROM documents WHERE tenant_id = %s AND doc_id = %s",
+                           (tenant_id, doc_id)).fetchone()
+    return (row[0], row[1]) if row else None
+
+
+def restore_document(tenant_id: str, doc_id: str, previous: tuple[str, str] | None) -> None:
+    """Desfaz uma publicação que não chegou ao índice: volta a versão anterior ou apaga o documento novo."""
+    if previous is None:
+        delete_document(tenant_id, doc_id)
+    else:
+        upsert_document(tenant_id, doc_id, *previous)
+
+
 def delete_document(tenant_id: str, doc_id: str) -> bool:
     with db.connect() as conn:
         deleted = conn.execute("DELETE FROM documents WHERE tenant_id = %s AND doc_id = %s",
@@ -91,28 +107,55 @@ def _advance_generation(conn, tenant_id: str) -> int:
     ).fetchone()[0]
 
 
+def is_indexed(tenant_id: str, doc_id: str) -> bool:
+    with db.connect() as conn:
+        return conn.execute("SELECT 1 FROM chunks WHERE tenant_id = %s AND doc_id = %s LIMIT 1",
+                            (tenant_id, doc_id)).fetchone() is not None
+
+
 def reindex(tenant_id: str) -> dict:
     """Leva o índice da empresa ao estado dos documentos atuais (ADR 0002). Idempotente.
 
+    - uma reindexação por empresa de cada vez (trava consultiva no Postgres): duas publicações
+      simultâneas não duplicam trechos nem deixam uma versão antiga no índice;
+    - documento que deixou de existir: os trechos dele são apagados primeiro (INC-03), sem depender
+      do provider, para que uma falha ao indexar outro documento não segure uma revogação;
     - documento novo ou alterado: os trechos dele são trocados numa transação;
-    - documento sem mudança: pulado;
-    - documento que deixou de existir: os trechos dele são apagados (INC-03).
-    Se algo mudou, a geração da base avança depois de o índice estar consistente; como a geração
-    faz parte da chave do cache de respostas, tudo o que foi derivado da base anterior deixa de
-    ser servido, inclusive respostas a perguntas já feitas.
+    - documento sem mudança, ou sem texto indexável e sem trechos antigos: pulado.
+    Toda mudança no índice avança a geração da base na mesma transação; como a geração faz parte da
+    chave do cache de respostas, nada derivado da base anterior volta a ser servido, inclusive
+    respostas a perguntas já feitas.
     """
+    with db.connect() as lock_conn, lock_conn.transaction():
+        lock_conn.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (f"reindex:{tenant_id}",))
+        return _reindex_locked(tenant_id)
+
+
+def _reindex_locked(tenant_id: str) -> dict:
     with db.connect() as conn:
         documents = conn.execute("SELECT doc_id, title, content, content_hash FROM documents WHERE tenant_id = %s",
                                  (tenant_id,)).fetchall()
         indexed = {r[0]: r[1] for r in conn.execute(
             "SELECT DISTINCT doc_id, doc_hash FROM chunks WHERE tenant_id = %s", (tenant_id,)).fetchall()}
 
-    summary = {"indexed": [], "unchanged": [], "removed": []}
+    summary: dict = {"indexed": [], "unchanged": [], "removed": []}
+    current = {doc_id for doc_id, *_ in documents}
+    orphans = sorted(set(indexed) - current)
+    if orphans:
+        with db.connect() as conn, conn.transaction():
+            conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = ANY(%s)", (tenant_id, orphans))
+            summary["generation"] = _advance_generation(conn, tenant_id)
+        summary["removed"] = orphans
+
     for doc_id, title, content, doc_hash in documents:
         if indexed.get(doc_id) == doc_hash:
             summary["unchanged"].append(doc_id)
             continue
         pieces = chunk(title, content)
+        if not pieces and doc_id not in indexed:
+            # Sem texto indexável e sem trechos antigos: o índice não muda, a geração não avança.
+            summary["unchanged"].append(doc_id)
+            continue
         vectors = llm.embed(pieces) if pieces else []
         with db.connect() as conn, conn.transaction():
             conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = %s", (tenant_id, doc_id))
@@ -122,16 +165,9 @@ def reindex(tenant_id: str) -> dict:
                     "VALUES (%s, %s, %s, %s, %s, %s, %s::vector)",
                     (tenant_id, doc_id, doc_hash, ordinal, title, text, db.vector_literal(vector)),
                 )
+            summary["generation"] = _advance_generation(conn, tenant_id)
         summary["indexed"].append(doc_id)
 
-    current = {doc_id for doc_id, *_ in documents}
-    orphans = sorted(set(indexed) - current)
-    with db.connect() as conn, conn.transaction():
-        if orphans:
-            conn.execute("DELETE FROM chunks WHERE tenant_id = %s AND doc_id = ANY(%s)", (tenant_id, orphans))
-            summary["removed"] = orphans
-        if summary["indexed"] or summary["removed"]:
-            summary["generation"] = _advance_generation(conn, tenant_id)
     if "generation" not in summary:
         summary["generation"] = generation(tenant_id)
     log.info("reindex tenant=%s indexed=%s removed=%s unchanged=%s generation=%s", tenant_id,

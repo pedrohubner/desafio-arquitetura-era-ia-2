@@ -19,6 +19,9 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Testes unitários
+        run: make test
+
       - name: Subir o ambiente (limpo)
         run: |
           cp .env.example .env

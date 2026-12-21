@@ -38,6 +38,9 @@ services:
   otel-collector:
     image: otel/opentelemetry-collector-contrib:0.140.0
     command: ["--config=/etc/otelcol/collector.yaml"]
+    ports:
+      # Só para a suíte (item inc06-collector-redige-cpf-e-salario) e só na interface local.
+      - "127.0.0.1:4318:4318"
     volumes:
       - ./otel/collector.yaml:/etc/otelcol/collector.yaml:ro
     depends_on:

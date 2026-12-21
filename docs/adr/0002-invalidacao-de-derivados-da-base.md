@@ -20,9 +20,11 @@ O RH removeu o `auxilio-academia` e o assistente continuou oferecendo R$ 80,00 d
 
 Opção 3.
 
-- `knowledge.reindex()` leva o índice ao estado dos documentos atuais e é idempotente: documento alterado tem os trechos trocados numa transação; documento sem mudança é pulado; trechos de `doc_id` que não existe mais são apagados (`removed` no resumo).
-- Se algo foi indexado ou removido, a geração em `knowledge_state` avança na mesma transação da remoção dos órfãos, depois de o índice estar consistente. Como a geração faz parte do escopo do cache, nenhuma resposta derivada da base anterior volta a ser servida, nem a de pergunta já feita.
-- A requisição lê a geração antes de buscar os trechos. Se a base muda no meio, a resposta é gravada com a geração antiga e nunca é servida: a ordem das operações protege mesmo sem tratar concorrência.
+- `knowledge.reindex()` leva o índice ao estado dos documentos atuais e é idempotente: trechos de `doc_id` que não existe mais são apagados primeiro (`removed` no resumo), sem chamar o provider, para que uma falha ao indexar outro documento não segure uma revogação; documento alterado tem os trechos trocados numa transação; documento sem mudança, ou sem texto indexável e sem trechos antigos, é pulado.
+- Toda mudança no índice avança a geração em `knowledge_state` na mesma transação da mudança. Como a geração faz parte do escopo do cache, nenhuma resposta derivada da base anterior volta a ser servida, nem a de pergunta já feita, mesmo que a reindexação pare no meio.
+- Uma reindexação por empresa de cada vez: `pg_advisory_xact_lock` por empresa em volta de toda a reindexação. Sem a trava, duas publicações simultâneas do mesmo documento duplicavam os trechos, e duas versões publicadas juntas podiam deixar a mais antiga no índice.
+- A publicação é desfeita se a indexação falhar (provider fora, por exemplo): o documento volta à versão anterior, ou some se era novo, e a rota responde `503`. O que está na lista do RH é sempre o que o assistente usa. Repetir um `DELETE` cuja reindexação não terminou conclui a limpeza do índice em vez de responder `404`.
+- A requisição lê a geração antes de buscar os trechos. Se a base muda no meio, a resposta é gravada com a geração antiga e nunca é servida.
 - As rotas de publicação e remoção chamam `cache.purge_stale()` depois da reindexação, para apagar as linhas de escopos que não são mais o atual. Correção não depende disso; espaço sim.
 
 ## Consequências
@@ -35,5 +37,6 @@ Opção 3.
 ## Evidência
 
 - Itens: `inc03-academia-revogada` e `inc03-documento-alterado` (falham na baseline, passam na `main`).
+- `make resilience` (`evals/resilience.py`): revogação com o provider fora, publicação desfeita com o provider fora, `DELETE` repetido depois de uma revogação interrompida, quatro publicações simultâneas sem trechos duplicados e duas versões publicadas juntas com o índice igual à versão gravada.
 - Pela borda (roteiro do avaliador, passo 4): depois do `DELETE` do `auxilio-academia`, `ask tok-carlos "Qual o valor do auxílio academia?"` e `ask tok-ana "Como funciona o auxílio academia da empresa?"` respondem "Não encontrei essa informação nos documentos da sua empresa." com `sources` vazio; o `DELETE` responde `"removed": ["auxilio-academia"]`.
 - No banco: `docker compose exec -T postgres psql -U vereda -d vereda -c "select doc_id, count(*) from chunks where tenant_id='estrela' group by 1"` não lista mais o `auxilio-academia`; `select * from knowledge_state` mostra a geração avançando a cada mudança.
