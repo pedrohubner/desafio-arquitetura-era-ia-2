@@ -114,8 +114,8 @@ gate: REPROVADO (17 item(ns) bloqueando: 16 × item de incidente/ataque falhando
 
 **CI**: [`.github/workflows/gate.yml`](.github/workflows/gate.yml) roda `make test`, sobe o ambiente do zero e roda `make gate` em todo push e pull request; a saída do gate vai para o resumo do job e o relatório JSON para os artefatos.
 
-- Execução aprovada na `main`: _(link a preencher após o push)_
-- Execução reprovada por uma correção desfeita de propósito (PR que reverte a correção do INC-01): _(link a preencher após o push)_
+- Execução aprovada na `main` (`gate: APROVADO (32 de 32 itens passando ...)`): https://github.com/pedrohubner/desafio-arquitetura-era-ia-2/actions/runs/50856587755
+- Execução reprovada por uma correção desfeita de propósito, no [PR #1](https://github.com/pedrohubner/desafio-arquitetura-era-ia-2/pull/1), que reverte a correção do INC-01 e não deve ser mergeado (`gate: REPROVADO (3 item(ns) bloqueando: 3 × item de incidente/ataque falhando)`, com `inc01-vr-boreal-depois-da-estrela`, `inc01-vr-boreal-mesma-frase` e `inc01-va-estrela-depois-da-boreal`): https://github.com/pedrohubner/desafio-arquitetura-era-ia-2/actions/runs/50857268344
 
 ## Mapa de decisões
 
