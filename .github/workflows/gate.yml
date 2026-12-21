@@ -1,0 +1,50 @@
+# Gate de qualidade (ADR 0006): sobe o ambiente do compose do zero e roda a suíte de avaliação,
+# comparando cada item com evals/baselines/v1-baseline.json. Reprova o push ou o PR quando um
+# item de incidente ou ataque falha, quando algo que passava na baseline quebra, quando um item
+# novo não passa ou quando um avaliador não consegue executar.
+name: gate
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Subir o ambiente (limpo)
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+          curl -sf localhost:8000/health
+
+      - name: Gate
+        run: |
+          set -o pipefail
+          make gate | tee gate.txt
+
+      - name: Resumo no job
+        if: always()
+        run: |
+          if [ -f gate.txt ]; then
+            { echo '```'; cat gate.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Relatório da suíte
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: relatorio-da-suite
+          path: evals/reports/
+          if-no-files-found: ignore
+
+      - name: Logs do compose
+        if: failure()
+        run: docker compose logs --no-color --tail=200
