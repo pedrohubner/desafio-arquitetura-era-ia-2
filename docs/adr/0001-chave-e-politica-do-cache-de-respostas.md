@@ -38,10 +38,11 @@ Opção 4.
 - Toda pergunta pessoal chega ao modelo: custo de uma chamada `answer` por pergunta pessoal (com o prefixo do prompt cacheado, [ADR 0003](0003-estrutura-do-prompt-para-cache-de-prefixo.md), ~US$ 0,0013). É o preço de a resposta estar sempre certa; o volume de perguntas pessoais é pequeno perto das de política.
 - A detecção de pergunta pessoal continua sendo por palavras-chave (defeito fora de escopo). Uma pergunta pessoal sem "eu/meu/minha" não consulta o `hr-fake`, recebe uma resposta genérica de política e pode ser cacheada; ela não vaza dado de ninguém, porque nenhum dado pessoal entrou no prompt.
 - Trocar o modelo ou mexer no manual exige mudar `PROMPT_VERSION` em `prompt.py`; as respostas antigas deixam de ser servidas sozinhas.
-- O schema de `answer_cache` e `semantic_cache` ganhou `tenant_id` e `scope`. Conteúdo antigo dos caches não é migrado (fora de escopo; o ambiente sobe com `down -v`).
+- O schema de `answer_cache` e `semantic_cache` ganhou `tenant_id` e `scope`. Num volume criado pela v1, as colunas são acrescentadas na subida e as respostas antigas, sem empresa nem escopo, são descartadas.
+- A geração da base é um contador por empresa e não identifica a empresa: duas empresas podem estar na mesma geração. Por isso a empresa está explícita no escopo e nos filtros das consultas, e o item `inc01-geracoes-iguais` testa justamente esse caso.
 
 ## Evidência
 
-- Itens: `inc01-vr-boreal-depois-da-estrela`, `inc01-vr-boreal-mesma-frase`, `inc01-va-estrela-depois-da-boreal`, `inc02-saldo-carlos-depois-da-ana`, `inc02-saldo-atualizado-no-hr`, `inc02-beneficios-de-outra-pessoa` (falham na baseline, passam na `main`) e `reg-cache-mesma-empresa` (passa nas duas: `origin` de cache e `answer_calls: 0`).
+- Itens: `inc01-vr-boreal-depois-da-estrela`, `inc01-vr-boreal-mesma-frase`, `inc01-va-estrela-depois-da-boreal`, `inc02-saldo-carlos-depois-da-ana`, `inc02-saldo-atualizado-no-hr`, `inc02-beneficios-de-outra-pessoa` (falham na baseline, passam na `main`) e `reg-cache-mesma-empresa` (passa nas duas: `origin` de cache e `answer_calls: 0`). `inc01-geracoes-iguais` (acrescentado depois da tag) iguala as gerações das duas empresas antes de perguntar: passa na `main` e falha tanto na v1 quanto numa reversão que tire só a empresa da chave.
 - Pela borda (roteiro do avaliador, passos 2 e 3): `ask tok-bruno "qual é o valor do vale-refeição?"` responde "A Metalúrgica Boreal não oferece vale-refeição." com `origin: model`; `ask tok-carlos "Qual o valor do vale-refeição?"` vem com `origin: exact_cache` e `curl -s "localhost:8090/admin/calls?last=10"` não mostra chamada `answer` nova.
 - No Jaeger, o span `cache.lookup` traz `app.cache.scope` e `app.cache.result` (`exact_hit`, `semantic_hit`, `miss` ou `bypass_personal`).

@@ -45,4 +45,5 @@ def exact_key(question: str) -> str:
 - `inc01-vr-boreal-depois-da-estrela` (cache semântico entre empresas)
 - `inc01-vr-boreal-mesma-frase` (cache exato entre empresas)
 - `inc01-va-estrela-depois-da-boreal` (sentido inverso)
+- `inc01-geracoes-iguais` (acrescentado depois da tag): deixa as duas empresas na mesma geração da base antes de perguntar. Num ambiente limpo as gerações são diferentes, e uma chave que perdesse a empresa mas mantivesse a geração ainda separaria as empresas por coincidência; foi o que aconteceu na primeira versão do PR de demonstração do gate, que o CI aprovou.
 - `reg-cache-mesma-empresa` (não regressão: o cache continua servindo outro colaborador da mesma empresa, sem chamada `answer` nova)

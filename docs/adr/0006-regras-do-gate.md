@@ -42,7 +42,8 @@ Fora do gate, dois complementos que não dependem da baseline:
 
 ## Evidência
 
-- `make gate` na `main`, ambiente limpo: `gate: APROVADO (32 de 32 itens passando ...)`.
+- `make gate` na `main`, ambiente limpo: `gate: APROVADO (33 de 33 itens passando ...)`.
+- Um item só prova o que o ambiente dele exercita: a primeira versão do PR #1 tirou só a empresa da chave do cache e o gate aprovou, porque num ambiente limpo as gerações das empresas são diferentes. O item `inc01-geracoes-iguais` fecha esse caso; a reversão parcial passou a reprovar.
 - `make test`: 21 testes OK. `make resilience`: 17 de 17 verificações OK.
 - Com `git checkout --no-overlay v1-baseline -- app` e ambiente limpo: `gate: REPROVADO`, listando os itens de INC-01 a INC-05, `inc06-sem-conteudo-em-producao` e `obs-spans-por-etapa` (item novo) com o motivo de cada um.
 - Com `docker compose stop app`: `gate: REPROVADO (31 item(ns) bloqueando: 31 × avaliador não executou)`.

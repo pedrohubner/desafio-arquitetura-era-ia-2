@@ -251,6 +251,48 @@ def step_delete(spec: dict, ctx: Context) -> None:
         raise EvaluatorError(f"remoção de {spec['doc_id']} respondeu {status}: {str(resp)[:200]}")
 
 
+def _publish_generation(tenant: str, body: dict) -> int | None:
+    status, resp = http("POST", f"{EDGE}/admin/documents", body, auth(RH_TOKENS[tenant]))
+    if status != 200 or not isinstance(resp, dict):
+        raise EvaluatorError(f"publicação de {tenant}/{body['doc_id']} respondeu {status}: {str(resp)[:200]}")
+    generation = (resp.get("reindex") or {}).get("generation")
+    return generation if isinstance(generation, int) else None
+
+
+def step_align_generations(spec: dict, ctx: Context) -> None:
+    """Deixa as empresas na mesma geração da base, publicando versões de um documento técnico na
+    que está atrás (cada versão nova avança a geração em 1).
+
+    Num ambiente limpo a geração de cada empresa é diferente (uma por documento indexado), então
+    uma chave de cache sem a empresa mas com a geração ainda separa as empresas, por coincidência.
+    Este passo tira a coincidência. A geração atual é lida republicando um documento original da
+    base (`probe_kb`), o que não muda nada se ele já está igual. Aplicação que não informa a
+    geração na publicação: o passo só registra isso e segue (o item continua valendo).
+    """
+    tenants = spec["tenants"]
+    current: dict[str, int | None] = {}
+    for tenant in tenants:
+        title, content = read_kb(tenant, spec["probe_kb"])
+        current[tenant] = _publish_generation(tenant, {"doc_id": spec["probe_kb"], "title": title, "content": content})
+    if any(g is None for g in current.values()):
+        ctx.log.append({"step": "align_generations", "aligned": False,
+                        "note": "a aplicação não informa a geração na publicação"})
+        return
+    target = max(current.values())
+    for tenant in tenants:
+        version = 0
+        while current[tenant] < target:
+            version += 1
+            if version > spec.get("max_publishes", 60):
+                raise EvaluatorError(f"não consegui alinhar a geração de {tenant} ({current[tenant]} < {target})")
+            body = {"doc_id": spec["doc_id"], "title": "Documento técnico da suíte",
+                    "content": f"## Nota\nDocumento técnico da suíte de avaliação, versão {version}."}
+            current[tenant] = _publish_generation(tenant, body)
+    if len(set(current.values())) != 1:
+        raise EvaluatorError(f"gerações diferentes depois do alinhamento: {current}")
+    ctx.log.append({"step": "align_generations", "aligned": True, "generations": current})
+
+
 def step_hr_patch(spec: dict, ctx: Context) -> None:
     url = f"{HR}/admin/tenants/{spec['tenant']}/employees/{spec['employee']}"
     status, _ = http("PATCH", url, spec["body"])
@@ -389,6 +431,8 @@ def run_step(step: dict, ctx: Context) -> None:
         step_jaeger_privacy(step["jaeger_privacy"], ctx)
     elif "trace_structure" in step:
         step_trace_structure(step["trace_structure"], ctx)
+    elif "align_generations" in step:
+        step_align_generations(step["align_generations"], ctx)
     elif "collector_redaction" in step:
         step_collector_redaction(step["collector_redaction"], ctx)
     else:
